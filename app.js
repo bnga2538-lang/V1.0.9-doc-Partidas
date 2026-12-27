@@ -1,11 +1,16 @@
-import {color, pockets, limits, DOZEN_OFFSETS, DOZEN_SCALE, DOZEN_THRESHOLD, wheelOrder} from './motor109.mjs';
-import {VERSION, INITIAL_BANK, replayLab} from './lab.mjs?revision=serie-e-109-lab-partida01';
+import {color, pockets, limits, replayDozens, shadowDecision, wheelOrder} from './motor106.mjs';
+import {VERSION, INITIAL_BANK, d5OffsetsForWheel, D5_SCALE, DEFAULT_THRESHOLD, validateThreshold, replayLab} from './lab.mjs?revision=serie-e-109-lab-d5-rotor01';
+import {observerBatches, restoreRotorRecords, describeRotor, timeBetweenEntries} from './rotor.mjs?revision=serie-e-109-lab-d5-rotor01';
 const cls = color;
 const $=id=>document.getElementById(id);
-const KEY='ruletero-e-v109-lab-session';
+const LEGACY_KEY='ruletero-e-v109-lab-session';
+const KEY='ruletero-e-v109-lab-d5-session';
 const ARCHIVE_KEY=KEY+'-archive';
-const RULES=10901;
+const RULES=10903;
+const PREF_KEY=KEY+'-threshold';
+let preference=DEFAULT_THRESHOLD;
 let session=null,result=null;
+let observerChoices=[];
 const text=(id,v)=>$(id).textContent=v;
 const node=(tag,value,cl)=>{
   const e=document.createElement(tag);
@@ -24,22 +29,32 @@ function validate(raw){
   if(!raw||!Object.hasOwn(wheelOrder,raw.mode)||typeof raw.machine!=='string'||!raw.machine.trim()||
     !Array.isArray(raw.hist)||raw.hist.some(n=>!pockets(raw.mode).includes(n)))throw Error('Respaldo inválido');
   const own=raw.rules===RULES;
-  const hasLabTimes=own||raw.rules===10801||raw.rules===10702;
-  if(hasLabTimes && Array.isArray(raw.wheelOrder) && raw.wheelOrder.join(',')!==wheelOrder[raw.mode].join(','))
+  if(Array.isArray(raw.wheelOrder) && raw.wheelOrder.join(',')!==wheelOrder[raw.mode].join(','))
     throw Error('El orden de rueda del respaldo no corresponde a esta revisión');
+  const hasLabTimes=own||[10702,10801,10901,10902].includes(raw.rules);
   const times=hasLabTimes&&Array.isArray(raw.spinTimes)?raw.spinTimes:[];
+  const threshold=validateThreshold(own?raw.threshold:preference);
+  const rotorRecords=own?(raw.rotorMeasurements??raw.rows?.map(row=>row.rotor?.registro??null)):null;
   return {
-    mode:raw.mode,machine:raw.machine.trim(),hist:[...raw.hist],settings:limits,rules:RULES,version:VERSION,threshold:DOZEN_THRESHOLD,
+    mode:raw.mode,machine:raw.machine.trim(),hist:[...raw.hist],settings:limits,rules:RULES,version:VERSION,threshold,
+    shadow:raw.shadow===true,neuralActive:raw.neuralActive===true,
     id:typeof raw.id==='string'?raw.id:(crypto.randomUUID?.() ?? String(Date.now())),
     startedAt:validStamp(raw.startedAt)?raw.startedAt:null,
     spinTimes:raw.hist.map((_,i)=>validStamp(times[i])?times[i]:null),
+    rotorMeasurements:restoreRotorRecords(rotorRecords,raw.hist,raw.mode),
     corrections:hasLabTimes&&Array.isArray(raw.corrections)?raw.corrections:[],
     source:own?raw.source??'captura_lab':(raw.version??'registro_importado'),
   };
 }
 function init(){
   $('setup').hidden=!!session;$('work').hidden=!session;
-  if(!session)return;
+  $('d5Threshold').disabled=!!session;
+  $('saveThreshold').disabled=!!session;
+  if(!session){
+    $('neuralActive').checked=false;$('d5Threshold').value=String(preference);
+    text('rotorCount','');return;
+  }
+  $('d5Threshold').value=String(session.threshold);
   const numbers=pockets(session.mode);
   const keys=[];
   for(const n of numbers){
@@ -48,36 +63,54 @@ function init(){
     if(n==='00')button.style.gridColumn='span 2';
     button.dataset.number=n;
     button.onclick=()=>{
-      session.hist.push(n);session.spinTimes.push(stamp());render();
+      session.hist.push(n);session.spinTimes.push(stamp());session.rotorMeasurements.push(null);render();
     };
     keys.push(button);
   }
   put('keys',keys);render();
 }
 function render(){
-  result=replayLab(session.hist,session.mode);
-  const {summaries:s,rows,pending}=result;
-  const {dozen}=pending.proposals;
+  result=replayLab(session.hist,session.mode,{neuralActive:session.neuralActive,threshold:session.threshold});
+  const {base,summaries:s,rows,pending}=result;
+  const {dozen,d5}=pending.proposals;
+  const d=pending.d5State;
+  $('activePolicy').hidden=!session.neuralActive;
+  $('shadowMode').checked=session.shadow;
+  $('shadowStats').hidden=!session.shadow;
+  if(session.shadow){
+    const shadow=replayDozens(session.hist,session.mode,limits,session.neuralActive?undefined:shadowDecision);
+    text('shadowStats',(session.neuralActive?'Docena regla 7/10':'Docena con red en sombra')+' · Neto '+shadow.net);
+  }
   renderHistory();renderChips();
   $('undo').disabled=!session.hist.length;
-  const next=dozen?.exposure??0;
-  text('pendingList',next?'Próximo giro · Total: '+next+' fichas':'Próximo giro · Pasar');
-  text('activeSteps',dozen
-    ? 'Docena partida · Paso '+dozen.step+'/'+DOZEN_SCALE.length+' · Referencia '+dozen.reference
-    : 'Docena partida sin propuesta');
+  const next=(dozen?.exposure??0)+(d5?.exposure??0);
+  const change=base.photo?(' · Foto '+base.photo.hits+'/10 · '+(base.photo.applied===false?'Mantiene '+base.photo.previous:base.photo.selected)):'';
+  text('pendingList',next?'Próximo giro · Total: '+next+' fichas'+change:'Próximo giro · Pasar');
+  text('activeSteps',[
+    dozen?'Docena: paso '+dozen.step+'/11 · '+dozen.exposure+' fichas':'Docena: sin propuesta',
+    d5?'D5: paso '+d5.step+'/'+D5_SCALE.length+' · '+d5.exposure+' fichas':'D5: paso pendiente '+d.step+'/'+D5_SCALE.length
+  ].join('  |  '));
+  const state=!d.candidate?'observando · espera el primer resultado':d.status;
+  text('d5State','D5 '+state+' · Umbral '+d.threshold+' · Ausencia '+d.streak+
+    (d.inSeries?' · Pérdidas de la serie '+d.losses:''));
+  text('activeFamily','Familia activa: '+(pending.family??'ninguna'));
   const metrics=[['Caja simulada',INITIAL_BANK+s.combined.net],['Neto',s.combined.net],['Giros',rows.length],['Exposición',next]];
   put('ledger',metrics.map(([label,value])=>{
     const item=node('div','');item.append(node('b',value),node('small',label));return item;
   }));
+  text('familyBalances','Neto docena '+s.dozen.net+' · Neto D5 '+s.d5.net);
   text('engines',session.machine+' · '+session.mode+' · Exposición ejecutada '+s.combined.exposure+
     ' · Capital mínimo '+s.combined.capitalRequired+' · Retroceso '+s.combined.maxDrawdown+
-    ' · Agotes '+s.dozen.exhaustions);
+    ' · Agotes docena/D5 '+s.dozen.exhaustions+'/'+s.d5.exhaustions);
   const last=rows.at(-1);
   text('ops',last?[
     'Giro '+last.spin+' · salió '+last.actual,
-    'Δ docena '+last.delta.dozen,
-    last.exhausted.dozen?'Docena agotada':'',
+    'Δ docena '+last.delta.dozen+' · Δ D5 '+last.delta.d5+' · Δ total '+last.delta.combined,
+    last.hits.both?'Acierto simultáneo':'',
+    last.exhausted.dozen?'Docena agotada':'',last.exhausted.d5?'D5 agotada':'',
   ].filter(Boolean).join(' · '):'');
+  const measured=session.rotorMeasurements.filter(Boolean).length;
+  text('rotorCount',measured?measured+' giros con observaciones del rotor':'Sesión sin mediciones del rotor');
   save();
 }
 function renderHistory() {
@@ -103,22 +136,25 @@ function renderChips(){
     chip.dataset.pocket=number;
     chip.style.left=(rect.right-board.left-16)+'px';
     chip.style.top=(rect.top+rect.height/2-board.top)+'px';
-    chip.title='Pleno '+number+' · Docena '+stake.dozen;
+    chip.title='Pleno '+number+' · Docena '+stake.dozen+' · D5 '+stake.d5;
     return chip;
   }));
 }
 window.addEventListener('resize',renderChips);
 if(typeof ResizeObserver!=='undefined')new ResizeObserver(renderChips).observe($('tableboard'));
+$('shadowMode').onchange=()=>{session.shadow=$('shadowMode').checked;render();};
 $('start').onclick=()=>{
   try{
-    session=validate({mode:$('mode').value,machine:$('machine').value,hist:[],rules:RULES,startedAt:stamp()});
+    session=validate({mode:$('mode').value,machine:$('machine').value,hist:[],rules:RULES,
+      startedAt:stamp(),threshold:preference,neuralActive:$('neuralActive').checked});
     init();
   }catch(error){alert(error.message);}
 };
 $('undo').onclick=()=>{
   if(!session.hist.length)return;
+  const rotor=session.rotorMeasurements.pop();
   session.corrections.push({spin:session.hist.length,removed:session.hist.pop(),
-    recordedAt:session.spinTimes.pop(),correctedAt:stamp()});
+    recordedAt:session.spinTimes.pop(),correctedAt:stamp(),...(rotor?{rotor}:{})});
   render();
 };
 $('reset').onclick=()=>{
@@ -131,25 +167,28 @@ function download(name,data,mime){
   a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function exportSession(saved){
-  const computed=replayLab(saved.hist,saved.mode);
-  return {...saved,exportedAt:stamp(),wheelOrder:[...wheelOrder[saved.mode]],
-    parameters:{threshold:DOZEN_THRESHOLD,dozenOffsets:DOZEN_OFFSETS,dozenScale:DOZEN_SCALE,
-      mode:'sin_limite',displayBank:INITIAL_BANK},
-    rows:computed.rows.map(row=>({...row,recordedAt:saved.spinTimes[row.spin-1]??null})),
+  const computed=replayLab(saved.hist,saved.mode,{neuralActive:saved.neuralActive,threshold:saved.threshold});
+  const {rotorMeasurements,...header}=saved;
+  return {...header,exportedAt:stamp(),wheelOrder:[...wheelOrder[saved.mode]],
+    parameters:{threshold:11,d5Threshold:saved.threshold,d5Offsets:d5OffsetsForWheel(saved.mode),d5Scale:D5_SCALE,
+      d5Selection:'desplazamientos_fijos',mode:'sin_limite',displayBank:INITIAL_BANK},
+    rows:computed.rows.map(row=>({...row,recordedAt:saved.spinTimes[row.spin-1]??null,
+      intervaloRegistroMs:timeBetweenEntries(saved.spinTimes,row.spin-1),rotor:describeRotor(rotorMeasurements[row.spin-1])})),
     summaries:computed.summaries,pending:computed.pending};
 }
 const csv=rows=>rows.map(row=>row.map(value=>'"'+String(value??'').replaceAll('"','""')+'"').join(',')).join('\n');
-const name='RULETERO_E_V109_LAB_';
+const name='RULETERO_E_V109_LAB_D5_';
 function exportJSON(saved){
   download(name+saved.id+'.json',JSON.stringify(exportSession(saved),null,2),'application/json');
 }
 $('json').onclick=()=>exportJSON(session);
 $('csv').onclick=()=>download(name+'numeros.csv',csv([['giro','numero'],...session.hist.map((n,i)=>[i+1,n])]),'text/csv');
 $('tech').onclick=()=>download(name+'tecnico.csv',csv([
-  ['giro','hora_utc','resultado','referencia_docena','docena','paso_docena','fichas_por_numero','delta_docena','neto_docena'],
+  ['giro','hora_utc','resultado','docena','paso_docena','D5','paso_D5','estado_D5','ausencia_D5','acierto_teorico_D5','fichas_por_numero','delta_docena','delta_D5','neto_combinado','intervalo_registro_ms'],
   ...result.rows.map(r=>[r.spin,session.spinTimes[r.spin-1],r.actual,
-    r.proposals.dozen?.reference,r.proposals.dozen?.nums.join(' '),r.proposals.dozen?.step,
-    JSON.stringify(r.stakes),r.delta.dozen,r.balances.dozen]),
+    r.proposals.dozen?.nums.join(' '),r.proposals.dozen?.step,r.proposals.d5?.nums.join(' '),r.proposals.d5?.step,
+    r.d5Observation.status,r.d5Observation.streak,r.d5Observation.theoreticalHit,
+    JSON.stringify(r.stakes),r.delta.dozen,r.delta.d5,r.balances.combined,timeBetweenEntries(session.spinTimes,r.spin-1)]),
 ]),'text/csv');
 $('import').onclick=()=>$('file').click();
 $('file').onchange=async()=>{
@@ -166,13 +205,42 @@ $('file').onchange=async()=>{
         if(Number(spin)!==i+1)throw Error('Cronología inválida');
         return number;
       });
-      next=validate({mode:session.mode,machine:session.machine,hist,rules:RULES,source:'CSV importado'});
+      next=validate({mode:session.mode,machine:session.machine,hist,rules:RULES,source:'CSV importado',neuralActive:session.neuralActive,threshold:session.threshold});
     }
-    if(confirm('¿Recalcular este historial en V1.0.9 LAB? La sesión actual quedará archivada.')){
+    if(confirm('¿Recalcular este historial en V1.0.9 LAB D5? La sesión actual quedará archivada.')){
       archive(session);session=next;init();
     }
   }catch(error){alert(error.message);}
   finally{$('file').value='';}
+};
+function showObserverChoices(choices) {
+  observerChoices=choices;
+  $('rotorBatches').hidden=!choices.length;
+  put('rotorBatch',choices.map((batch,index)=>{
+    const item=node('option',batch.machine+' · Tanda '+batch.observation+' · '+(batch.hist.length-1)+' giros · '+new Date(batch.startedAt).toLocaleString('es-CL'));
+    item.value=String(index);return item;
+  }));
+}
+$('rotorFile').onchange=async()=>{
+  const file=$('rotorFile').files[0];
+  if(!file)return;
+  try{
+    showObserverChoices(observerBatches(JSON.parse(await file.text())));
+    text('rotorStatus','Selecciona la tanda que quieres cargar.');
+  }catch(error){
+    showObserverChoices([]);text('rotorStatus',error.message);
+  }finally{$('rotorFile').value='';}
+};
+$('loadRotor').onclick=()=>{
+  try{
+    const batch=observerChoices[Number($('rotorBatch').value)];
+    if(!batch)return;
+    const next=validate({...batch,rules:RULES,threshold:session?.threshold??preference,
+      neuralActive:session?.neuralActive??$('neuralActive').checked});
+    if(session?.hist.length&&!confirm('¿Cargar esta tanda como sesión nueva? La sesión actual quedará archivada.'))return;
+    archive(session);session=next;init();
+    text('rotorStatus','Tanda '+batch.observation+' cargada.');
+  }catch(error){text('rotorStatus',error.message);}
 };
 const readArchives=()=>JSON.parse(localStorage.getItem(ARCHIVE_KEY)??'[]');
 function archive(current){
@@ -193,7 +261,38 @@ function renderArchives(){
     }));
   }catch(error){text('archiveStatus',error.message);}
 }
+function renderLegacyArchive(){
+  try{
+    const active=JSON.parse(localStorage.getItem(LEGACY_KEY)??'null');
+    const archives=JSON.parse(localStorage.getItem(LEGACY_KEY+'-archive')??'[]');
+    const legacy=[active,...archives.map(item=>item.session)].filter(saved=>saved?.hist?.length);
+    const unique=[...new Map(legacy.reverse().map(saved=>[saved.id,saved])).values()].reverse();
+    $('legacyArchive').hidden=!unique.length;
+    put('legacyRows',unique.map(saved=>{
+      const row=node('section',saved.machine+' · '+saved.hist.length+' giros');
+      const button=node('button','Descargar JSON de giros');
+      button.onclick=()=>download('RULETERO_E_V109_HISTORIAL_'+saved.id+'.json',JSON.stringify(saved,null,2),'application/json');
+      row.append(document.createElement('br'),button);return row;
+    }));
+  }catch{$('legacyArchive').hidden=true;}
+}
+$('thresholdForm').onsubmit=event=>{
+  event.preventDefault();
+  if(session)return;
+  try{
+    const input=$('d5Threshold').value.trim();
+    if(!/^\d+$/.test(input))throw Error('Umbral D5: ingresa un entero de 3 a 10.');
+    const value=validateThreshold(Number(input));
+    localStorage.setItem(PREF_KEY,String(value));preference=value;
+    text('settingsStatus','Umbral guardado para la siguiente permanencia.');
+  }catch(error){text('settingsStatus',error.message);}
+};
 renderArchives();
+renderLegacyArchive();
+try{
+  const value=localStorage.getItem(PREF_KEY);
+  if(value!==null)preference=validateThreshold(Number(value));
+}catch{preference=DEFAULT_THRESHOLD;}
 try{
   const saved=JSON.parse(localStorage.getItem(KEY)??'null');
   if(saved)session=validate(saved);

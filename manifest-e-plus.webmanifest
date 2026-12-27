@@ -1,7 +1,7 @@
 {
   "id": "./ruletero-e-v109-lab",
-  "name": "RULETERO E V1.0.9 LAB",
-  "short_name": "Ruletero 109 LAB",
+  "name": "RULETERO E V1.0.9 LAB D5",
+  "short_name": "Ruletero 109 D5",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

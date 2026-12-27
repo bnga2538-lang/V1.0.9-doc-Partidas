@@ -1,13 +1,13 @@
-const CACHE = 'ruletero-e-v109-lab-partida01';
-const FILES = ['./', './index.html', './app.js?revision=serie-e-109-lab-partida01',
-  './lab.mjs?revision=serie-e-109-lab-partida01', './motor109.mjs', './manifest-e-plus.webmanifest', './e-plus-192.png', './e-plus-512.png'];
+const CACHE = 'ruletero-e-v109-lab-d5-rotor01';
+const FILES = ['./', './index.html', './app.js?revision=serie-e-109-lab-d5-rotor01',
+  './lab.mjs?revision=serie-e-109-lab-d5-rotor01', './motor106.mjs', './rotor.mjs?revision=serie-e-109-lab-d5-rotor01', './manifest-e-plus.webmanifest', './e-plus-192.png', './e-plus-512.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES.map(url => new Request(url, {cache: 'reload'})))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys
-    .filter(key => (key === 'ruletero-e-v109-lab' || key.startsWith('ruletero-e-v109-lab-')) && key !== CACHE)
+    .filter(key => (key === 'ruletero-e-v109-lab-partida01' || key.startsWith('ruletero-e-v109-lab-d5-')) && key !== CACHE)
     .map(key => caches.delete(key)))).then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', event => {
