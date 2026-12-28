@@ -1,5 +1,5 @@
 import {color, pockets, limits, replayDozens, shadowDecision, wheelOrder} from './motor106.mjs';
-import {VERSION, INITIAL_BANK, d5OffsetsForWheel, D5_SCALE, DEFAULT_THRESHOLD, validateThreshold, replayLab} from './lab.mjs?revision=serie-e-109-lab-d5-rotor01';
+import {VERSION, INITIAL_BANK, d5OffsetsForWheel, D5_SCALE, DEFAULT_THRESHOLD, validateThreshold, replayLab} from './lab.mjs?revision=serie-e-109-lab-d5-eu1519';
 import {observerBatches, restoreRotorRecords, describeRotor, timeBetweenEntries} from './rotor.mjs?revision=serie-e-109-lab-d5-rotor01';
 const cls = color;
 const $=id=>document.getElementById(id);
@@ -25,7 +25,13 @@ function save(){
   try{localStorage.setItem(KEY,JSON.stringify(session));$('status').hidden=true;}
   catch{ $('status').hidden=false;text('status','Error de guardado. Exporta un respaldo.');}
 }
-function validate(raw){
+function savedD5Offsets(saved){
+  const legacy = d5OffsetsForWheel(saved.mode,true);
+  // Los guardados de la revisión anterior no registraban el arco en la sesión local.
+  const useLegacy = !saved.d5Offsets || saved.d5Offsets.join()===legacy.join();
+  return d5OffsetsForWheel(saved.mode,useLegacy);
+}
+function validate(raw,{restore=false}={}){
   if(!raw||!Object.hasOwn(wheelOrder,raw.mode)||typeof raw.machine!=='string'||!raw.machine.trim()||
     !Array.isArray(raw.hist)||raw.hist.some(n=>!pockets(raw.mode).includes(n)))throw Error('Respaldo inválido');
   const own=raw.rules===RULES;
@@ -37,6 +43,7 @@ function validate(raw){
   const rotorRecords=own?(raw.rotorMeasurements??raw.rows?.map(row=>row.rotor?.registro??null)):null;
   return {
     mode:raw.mode,machine:raw.machine.trim(),hist:[...raw.hist],settings:limits,rules:RULES,version:VERSION,threshold,
+    d5Offsets:restore?savedD5Offsets(raw):d5OffsetsForWheel(raw.mode),
     shadow:raw.shadow===true,neuralActive:raw.neuralActive===true,
     id:typeof raw.id==='string'?raw.id:(crypto.randomUUID?.() ?? String(Date.now())),
     startedAt:validStamp(raw.startedAt)?raw.startedAt:null,
@@ -50,6 +57,8 @@ function init(){
   $('setup').hidden=!!session;$('work').hidden=!session;
   $('d5Threshold').disabled=!!session;
   $('saveThreshold').disabled=!!session;
+  const europeanOffsets=session?.mode==='EU'?savedD5Offsets(session):d5OffsetsForWheel('EU');
+  text('europeanD5Arc','D'+europeanOffsets[0]+'–D'+europeanOffsets.at(-1));
   if(!session){
     $('neuralActive').checked=false;$('d5Threshold').value=String(preference);
     text('rotorCount','');return;
@@ -70,7 +79,8 @@ function init(){
   put('keys',keys);render();
 }
 function render(){
-  result=replayLab(session.hist,session.mode,{neuralActive:session.neuralActive,threshold:session.threshold});
+  result=replayLab(session.hist,session.mode,{neuralActive:session.neuralActive,threshold:session.threshold,
+    d5Offsets:session.d5Offsets});
   const {base,summaries:s,rows,pending}=result;
   const {dozen,d5}=pending.proposals;
   const d=pending.d5State;
@@ -167,10 +177,11 @@ function download(name,data,mime){
   a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function exportSession(saved){
-  const computed=replayLab(saved.hist,saved.mode,{neuralActive:saved.neuralActive,threshold:saved.threshold});
-  const {rotorMeasurements,...header}=saved;
+  const d5Offsets=savedD5Offsets(saved);
+  const computed=replayLab(saved.hist,saved.mode,{neuralActive:saved.neuralActive,threshold:saved.threshold,d5Offsets});
+  const {rotorMeasurements,d5Offsets:storedOffsets,...header}=saved;
   return {...header,exportedAt:stamp(),wheelOrder:[...wheelOrder[saved.mode]],
-    parameters:{threshold:11,d5Threshold:saved.threshold,d5Offsets:d5OffsetsForWheel(saved.mode),d5Scale:D5_SCALE,
+    parameters:{threshold:11,d5Threshold:saved.threshold,d5Offsets,d5Scale:D5_SCALE,
       d5Selection:'desplazamientos_fijos',mode:'sin_limite',displayBank:INITIAL_BANK},
     rows:computed.rows.map(row=>({...row,recordedAt:saved.spinTimes[row.spin-1]??null,
       intervaloRegistroMs:timeBetweenEntries(saved.spinTimes,row.spin-1),rotor:describeRotor(rotorMeasurements[row.spin-1])})),
@@ -295,7 +306,7 @@ try{
 }catch{preference=DEFAULT_THRESHOLD;}
 try{
   const saved=JSON.parse(localStorage.getItem(KEY)??'null');
-  if(saved)session=validate(saved);
+  if(saved)session=validate(saved,{restore:true});
 }catch(error){
   text('settingsStatus','Error al recuperar: '+error.message);
   $('start').disabled=true;

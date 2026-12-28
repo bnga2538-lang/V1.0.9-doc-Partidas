@@ -1,6 +1,6 @@
-const CACHE = 'ruletero-e-v109-lab-d5-rotor01';
-const FILES = ['./', './index.html', './app.js?revision=serie-e-109-lab-d5-rotor01',
-  './lab.mjs?revision=serie-e-109-lab-d5-rotor01', './motor106.mjs', './rotor.mjs?revision=serie-e-109-lab-d5-rotor01', './manifest-e-plus.webmanifest', './e-plus-192.png', './e-plus-512.png'];
+const CACHE = 'ruletero-e-v109-lab-d5-eu1519';
+const FILES = ['./', './index.html', './app.js?revision=serie-e-109-lab-d5-eu1519',
+  './lab.mjs?revision=serie-e-109-lab-d5-eu1519', './motor106.mjs', './rotor.mjs?revision=serie-e-109-lab-d5-rotor01', './manifest-e-plus.webmanifest', './e-plus-192.png', './e-plus-512.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES.map(url => new Request(url, {cache: 'reload'})))).then(() => self.skipWaiting()));

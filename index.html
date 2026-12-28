@@ -8,13 +8,13 @@
   </div>
   <p id="rotorStatus" role="status"></p><p id="rotorCount"></p>
 </details>
-<details><summary>Ajustes</summary><form id="thresholdForm"><label>Umbral D5 para la próxima permanencia <input id="d5Threshold" type="number" min="3" max="10" step="1" required value="7"></label><button id="saveThreshold">Guardar umbral</button></form><p>Docena con umbral 11. D5 observa desde el giro 2. Arco americano D11–D15 y candidato europeo D4–D8. Caja simulada de referencia: 500 fichas.</p><p id="settingsStatus" role="status"></p></details><details><summary>Respaldos automáticos</summary><p id="archiveStatus" role="status"></p><div id="archives"></div>
+<details><summary>Ajustes</summary><form id="thresholdForm"><label>Umbral D5 para la próxima permanencia <input id="d5Threshold" type="number" min="3" max="10" step="1" required value="7"></label><button id="saveThreshold">Guardar umbral</button></form><p>Docena con umbral 11. D5 observa desde el giro 2. Arco americano D11–D15 y arco europeo <span id="europeanD5Arc">D15–D19</span>. Caja simulada de referencia: 500 fichas.</p><p id="settingsStatus" role="status"></p></details><details><summary>Respaldos automáticos</summary><p id="archiveStatus" role="status"></p><div id="archives"></div>
 <details id="legacyArchive" hidden>
   <summary>Giros guardados en la edición anterior</summary>
   <div id="legacyRows"></div>
 </details>
 </details></main><script type="module">
-import('./app.js?revision=serie-e-109-lab-d5-rotor01').then(() => {
+import('./app.js?revision=serie-e-109-lab-d5-eu1519').then(() => {
   const start = document.getElementById('start');
   if (typeof start.onclick !== 'function') throw new Error('Inicio no disponible');
   if (!document.getElementById('settingsStatus').textContent.startsWith('Error al recuperar')) start.disabled = false;

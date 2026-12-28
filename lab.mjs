@@ -8,15 +8,17 @@ export function validateThreshold(value) {
   return value;
 }
 export const D5_OFFSETS = Object.freeze([11,12,13,14,15]);
-const EUROPEAN_D5_OFFSETS = Object.freeze([4,5,6,7,8]);
+const EUROPEAN_D5_OFFSETS = Object.freeze([15,16,17,18,19]);
+const LEGACY_EUROPEAN_D5_OFFSETS = Object.freeze([4,5,6,7,8]);
 export const D5_SCALE = Object.freeze([1,1,1,1,1,2,2,2,3,3,4,4,5,6,7,8,9,11,12,14,16,19,22,26,30,35,40,47,54]);
 export const INITIAL_BANK = 500;
 
-export function d5OffsetsForWheel(mode) {
-  return mode === 'EU' ? EUROPEAN_D5_OFFSETS : D5_OFFSETS;
+export function d5OffsetsForWheel(mode, legacyEuropean = false) {
+  if (mode !== 'EU') return D5_OFFSETS;
+  return legacyEuropean ? LEGACY_EUROPEAN_D5_OFFSETS : EUROPEAN_D5_OFFSETS;
 }
 
-export function d5Proposal(previous, mode, step) {
+export function d5Proposal(previous, mode, step, offsets=d5OffsetsForWheel(mode)) {
   if (previous === undefined) return null;
   const wheel = wheelOrder[mode];
   const index = wheel.indexOf(previous);
@@ -24,7 +26,7 @@ export function d5Proposal(previous, mode, step) {
   if (index < 0 || !unit) throw new Error('Referencia o paso D5 inválido');
   return {
     family:'D5', id:'D5', k:5, reference:previous, step, unit, exposure:5*unit,
-    nums:d5OffsetsForWheel(mode).map(offset => wheel[(index+offset)%wheel.length]),
+    nums:offsets.map(offset => wheel[(index+offset)%wheel.length]),
   };
 }
 
@@ -57,9 +59,9 @@ function update(a, cost, delta, hit, exhausted) {
   a.maxDrawdown = Math.max(a.maxDrawdown,a.peak-a.net);
 }
 
-export function prepareLab(hist, mode, neuralActive=false) {
+export function prepareLab(hist, mode, neuralActive=false, offsets=d5OffsetsForWheel(mode)) {
   const base = replayDozens(hist,mode,limits,neuralActive ? shadowDecision : undefined);
-  const neighbors = new Map(wheelOrder[mode].map(n=>[n,d5Proposal(n,mode,1).nums]));
+  const neighbors = new Map(wheelOrder[mode].map(n=>[n,d5Proposal(n,mode,1,offsets).nums]));
   return {hist,base,neighbors};
 }
 
@@ -134,6 +136,6 @@ export function settleLab({hist,base,neighbors}, {threshold=DEFAULT_THRESHOLD,ca
   return {base,rows,summaries,pending,stoppedAt};
 }
 
-export function replayLab(hist,mode,{neuralActive=false,...options}={}) {
-  return settleLab(prepareLab(hist,mode,neuralActive),options);
+export function replayLab(hist,mode,{neuralActive=false,d5Offsets,...options}={}) {
+  return settleLab(prepareLab(hist,mode,neuralActive,d5Offsets),options);
 }
