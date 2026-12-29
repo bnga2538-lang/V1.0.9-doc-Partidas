@@ -1,12 +1,12 @@
 import {color, pockets, limits, replayDozens, shadowDecision, wheelOrder} from './motor106.mjs';
-import {VERSION, INITIAL_BANK, d5OffsetsForWheel, D5_SCALE, DEFAULT_THRESHOLD, validateThreshold, replayLab} from './lab.mjs?revision=serie-e-109-lab-d5-eu1519';
+import {VERSION, INITIAL_BANK, D5_DYNAMIC, HOT, validArc, d5OffsetsForWheel, D5_SCALE, DEFAULT_THRESHOLD, validateThreshold, replayLab} from './lab.mjs?revision=serie-e-109-lab-d5-din-ab01';
 import {observerBatches, restoreRotorRecords, describeRotor, timeBetweenEntries} from './rotor.mjs?revision=serie-e-109-lab-d5-rotor01';
 const cls = color;
 const $=id=>document.getElementById(id);
 const LEGACY_KEY='ruletero-e-v109-lab-session';
-const KEY='ruletero-e-v109-lab-d5-session';
+const KEY='ruletero-e-v109-lab-d5-din-ab-session';
 const ARCHIVE_KEY=KEY+'-archive';
-const RULES=10903;
+const RULES=10905;
 const PREF_KEY=KEY+'-threshold';
 let preference=DEFAULT_THRESHOLD;
 let session=null,result=null;
@@ -25,25 +25,55 @@ function save(){
   try{localStorage.setItem(KEY,JSON.stringify(session));$('status').hidden=true;}
   catch{ $('status').hidden=false;text('status','Error de guardado. Exporta un respaldo.');}
 }
+// Seeds from the latest accessible verified runs, replayed causally on this engine.
+const BOOTSTRAP=[
+  {mode:'EU',machine:'Mega 2',at:'2026-12-29T02:03:39.838Z',id:'ab33828a-b3f4-49f2-baf1-79c097101fa7',arc:[2,3,4,5,6],hot:{100:'17',200:'17'}},
+  {mode:'EU',machine:'Mega 502',at:'2026-12-28T21:35:06.123Z',id:'18f12170-476f-410e-91c5-bcf9ca852739',arc:[17,18,19,20,21],hot:{100:'13',200:'13'}},
+  {mode:'US',machine:'Pp10',at:'2026-12-27T16:51:00.964Z',id:'c63910ae-e809-4308-8864-120575c3909a',arc:[11,12,13,14,15],hot:{100:'12',200:'12'}}
+];
 function savedD5Offsets(saved){
-  const legacy = d5OffsetsForWheel(saved.mode,true);
-  // Los guardados de la revisión anterior no registraban el arco en la sesión local.
-  const useLegacy = !saved.d5Offsets || saved.d5Offsets.join()===legacy.join();
-  return d5OffsetsForWheel(saved.mode,useLegacy);
+  const arc=saved.championSeed?.arc??saved.d5Offsets??saved.parameters?.d5Offsets;
+  return validArc(arc,saved.mode)?[...arc]:[...d5OffsetsForWheel(saved.mode)];
+}
+function savedHot(saved){
+  const hot=saved.championSeed?.hot??{};
+  return Object.fromEntries(HOT.windows.map(w=>[w,pockets(saved.mode).includes(hot[w])?hot[w]:null]));
+}
+function newSeed(mode,machine,at){
+  const candidates=BOOTSTRAP.filter(x=>x.mode===mode&&Date.parse(x.at)<Date.parse(at));
+  for(const {session:old} of readArchives()){
+    if(old.mode!==mode||old.hist.length<D5_DYNAMIC.warmup+1)continue;
+    const ended=old.spinTimes?.filter(validStamp).at(-1);
+    if(!validStamp(ended)||Date.parse(ended)>=Date.parse(at))continue;
+    candidates.push({mode,machine:old.machine,at:ended,id:old.id,old});
+  }
+  const norm=x=>String(x).trim().toLowerCase();
+  candidates.sort((a,b)=>Number(norm(b.machine)===norm(machine))-Number(norm(a.machine)===norm(machine))||Date.parse(b.at)-Date.parse(a.at));
+  const best=candidates[0];
+  if(!best)return {mode,machine:null,at:null,id:null,arc:[...d5OffsetsForWheel(mode)],hot:{100:null,200:null}};
+  if(best.old){
+    const old=best.old;
+    const last=replayLab(old.hist,old.mode,{threshold:old.threshold,neuralActive:old.neuralActive,d5Offsets:savedD5Offsets(old),hotSeed:savedHot(old)}).pending;
+    return {mode,machine:old.machine,at:best.at,id:old.id,arc:last.d5State.selection.offsets,
+      hot:{100:last.hot[100].number,200:last.hot[200].number}};
+  }
+  return best;
 }
 function validate(raw,{restore=false}={}){
   if(!raw||!Object.hasOwn(wheelOrder,raw.mode)||typeof raw.machine!=='string'||!raw.machine.trim()||
     !Array.isArray(raw.hist)||raw.hist.some(n=>!pockets(raw.mode).includes(n)))throw Error('Respaldo inválido');
   const own=raw.rules===RULES;
+  if(raw.championSeed&&!validArc(raw.championSeed.arc,raw.mode))throw Error('Semilla de arco incompatible con la rueda');
   if(Array.isArray(raw.wheelOrder) && raw.wheelOrder.join(',')!==wheelOrder[raw.mode].join(','))
     throw Error('El orden de rueda del respaldo no corresponde a esta revisión');
-  const hasLabTimes=own||[10702,10801,10901,10902].includes(raw.rules);
+  const hasLabTimes=own||[10702,10801,10901,10902,10903,10904].includes(raw.rules);
   const times=hasLabTimes&&Array.isArray(raw.spinTimes)?raw.spinTimes:[];
-  const threshold=validateThreshold(own?raw.threshold:preference);
-  const rotorRecords=own?(raw.rotorMeasurements??raw.rows?.map(row=>row.rotor?.registro??null)):null;
+  const threshold=validateThreshold((own||[10903,10904].includes(raw.rules))?raw.threshold:preference);
+  const rotorRecords=(own||[10903,10904].includes(raw.rules))?(raw.rotorMeasurements??raw.rows?.map(row=>row.rotor?.registro??null)):null;
   return {
     mode:raw.mode,machine:raw.machine.trim(),hist:[...raw.hist],settings:limits,rules:RULES,version:VERSION,threshold,
-    d5Offsets:restore?savedD5Offsets(raw):d5OffsetsForWheel(raw.mode),
+    d5Offsets:savedD5Offsets(raw),
+    championSeed:raw.championSeed??{mode:raw.mode,machine:null,at:null,id:null,arc:savedD5Offsets(raw),hot:{100:null,200:null}},
     shadow:raw.shadow===true,neuralActive:raw.neuralActive===true,
     id:typeof raw.id==='string'?raw.id:(crypto.randomUUID?.() ?? String(Date.now())),
     startedAt:validStamp(raw.startedAt)?raw.startedAt:null,
@@ -58,7 +88,7 @@ function init(){
   $('d5Threshold').disabled=!!session;
   $('saveThreshold').disabled=!!session;
   const europeanOffsets=session?.mode==='EU'?savedD5Offsets(session):d5OffsetsForWheel('EU');
-  text('europeanD5Arc','D'+europeanOffsets[0]+'–D'+europeanOffsets.at(-1));
+  text('europeanD5Arc','dinámico (semilla de la última sesión)');
   if(!session){
     $('neuralActive').checked=false;$('d5Threshold').value=String(preference);
     text('rotorCount','');return;
@@ -80,7 +110,7 @@ function init(){
 }
 function render(){
   result=replayLab(session.hist,session.mode,{neuralActive:session.neuralActive,threshold:session.threshold,
-    d5Offsets:session.d5Offsets});
+    d5Offsets:session.d5Offsets,hotSeed:savedHot(session)});
   const {base,summaries:s,rows,pending}=result;
   const {dozen,d5}=pending.proposals;
   const d=pending.d5State;
@@ -102,7 +132,11 @@ function render(){
   ].join('  |  '));
   const state=!d.candidate?'observando · espera el primer resultado':d.status;
   text('d5State','D5 '+state+' · Umbral '+d.threshold+' · Ausencia '+d.streak+
-    (d.inSeries?' · Pérdidas de la serie '+d.losses:''));
+    (d.inSeries?' · Pérdidas de la serie '+d.losses:'')+
+    (' · Arco D'+d.selection.offsets[0]+'–D'+d.selection.offsets.at(-1)+' · '+d.selection.hits+'/'+d.selection.observations+(d.selection.warming?' (aprendizaje)':'')));
+  text('hotState','Plenos en sombra · '+HOT.windows.map(w=>{
+    const h=pending.hot[w],l=s.hot[w];return 'W'+w+': '+(h.number??'—')+' ('+(h.count??0)+'/'+h.observations+') · prospectivo '+l.hits+'/'+l.predictions+(h.inD5?' · coincide D5':'');
+  }).join(' | ')+(session.championSeed?.machine?' · Semilla: '+session.championSeed.machine:''));
   text('activeFamily','Familia activa: '+(pending.family??'ninguna'));
   const metrics=[['Caja simulada',INITIAL_BANK+s.combined.net],['Neto',s.combined.net],['Giros',rows.length],['Exposición',next]];
   put('ledger',metrics.map(([label,value])=>{
@@ -156,7 +190,7 @@ $('shadowMode').onchange=()=>{session.shadow=$('shadowMode').checked;render();};
 $('start').onclick=()=>{
   try{
     session=validate({mode:$('mode').value,machine:$('machine').value,hist:[],rules:RULES,
-      startedAt:stamp(),threshold:preference,neuralActive:$('neuralActive').checked});
+      startedAt:stamp(),championSeed:newSeed($('mode').value,$('machine').value,stamp()),threshold:preference,neuralActive:$('neuralActive').checked});
     init();
   }catch(error){alert(error.message);}
 };
@@ -178,27 +212,28 @@ function download(name,data,mime){
 }
 function exportSession(saved){
   const d5Offsets=savedD5Offsets(saved);
-  const computed=replayLab(saved.hist,saved.mode,{neuralActive:saved.neuralActive,threshold:saved.threshold,d5Offsets});
+  const computed=replayLab(saved.hist,saved.mode,{neuralActive:saved.neuralActive,threshold:saved.threshold,d5Offsets,hotSeed:savedHot(saved)});
   const {rotorMeasurements,d5Offsets:storedOffsets,...header}=saved;
   return {...header,exportedAt:stamp(),wheelOrder:[...wheelOrder[saved.mode]],
     parameters:{threshold:11,d5Threshold:saved.threshold,d5Offsets,d5Scale:D5_SCALE,
-      d5Selection:'desplazamientos_fijos',mode:'sin_limite',displayBank:INITIAL_BANK},
+      d5Selection:'campeon_prospectivo',d5CurrentOffsets:computed.pending.d5State.selection.offsets,d5Dynamic:D5_DYNAMIC,hotControl:HOT,mode:'sin_limite',displayBank:INITIAL_BANK},
     rows:computed.rows.map(row=>({...row,recordedAt:saved.spinTimes[row.spin-1]??null,
       intervaloRegistroMs:timeBetweenEntries(saved.spinTimes,row.spin-1),rotor:describeRotor(rotorMeasurements[row.spin-1])})),
     summaries:computed.summaries,pending:computed.pending};
 }
 const csv=rows=>rows.map(row=>row.map(value=>'"'+String(value??'').replaceAll('"','""')+'"').join(',')).join('\n');
-const name='RULETERO_E_V109_LAB_D5_';
+const name='RULETERO_E_V109_LAB_D5_DIN_AB_';
 function exportJSON(saved){
   download(name+saved.id+'.json',JSON.stringify(exportSession(saved),null,2),'application/json');
 }
 $('json').onclick=()=>exportJSON(session);
 $('csv').onclick=()=>download(name+'numeros.csv',csv([['giro','numero'],...session.hist.map((n,i)=>[i+1,n])]),'text/csv');
 $('tech').onclick=()=>download(name+'tecnico.csv',csv([
-  ['giro','hora_utc','resultado','docena','paso_docena','D5','paso_D5','estado_D5','ausencia_D5','acierto_teorico_D5','fichas_por_numero','delta_docena','delta_D5','neto_combinado','intervalo_registro_ms'],
+  ['giro','hora_utc','resultado','docena','paso_docena','D5','paso_D5','estado_D5','arco_D5','cambio_D5','aciertos_ventana_D5','observaciones_ventana_D5','ausencia_D5','acierto_teorico_D5','pleno_W100','frecuencia_W100','n_W100','acierto_W100','coincide_D5_W100','pleno_W200','frecuencia_W200','n_W200','acierto_W200','coincide_D5_W200','fichas_por_numero','delta_docena','delta_D5','neto_combinado','intervalo_registro_ms'],
   ...result.rows.map(r=>[r.spin,session.spinTimes[r.spin-1],r.actual,
     r.proposals.dozen?.nums.join(' '),r.proposals.dozen?.step,r.proposals.d5?.nums.join(' '),r.proposals.d5?.step,
-    r.d5Observation.status,r.d5Observation.streak,r.d5Observation.theoreticalHit,
+    r.d5Observation.status,r.d5Observation.selection.offsets.join(' '),r.d5Observation.selection.changed,r.d5Observation.selection.hits,r.d5Observation.selection.observations,r.d5Observation.streak,r.d5Observation.theoreticalHit,
+    ...HOT.windows.flatMap(w=>{const h=r.hotObservation[w];return [h.number,h.count,h.observations,h.hit,h.inD5];}),
     JSON.stringify(r.stakes),r.delta.dozen,r.delta.d5,r.balances.combined,timeBetweenEntries(session.spinTimes,r.spin-1)]),
 ]),'text/csv');
 $('import').onclick=()=>$('file').click();
@@ -218,7 +253,7 @@ $('file').onchange=async()=>{
       });
       next=validate({mode:session.mode,machine:session.machine,hist,rules:RULES,source:'CSV importado',neuralActive:session.neuralActive,threshold:session.threshold});
     }
-    if(confirm('¿Recalcular este historial en V1.0.9 LAB D5? La sesión actual quedará archivada.')){
+    if(confirm('¿Recalcular este historial en V1.0.9 LAB D5 DIN AB? La sesión actual quedará archivada.')){
       archive(session);session=next;init();
     }
   }catch(error){alert(error.message);}
