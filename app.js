@@ -1,12 +1,14 @@
 import {color, pockets, limits, replayDozens, shadowDecision, wheelOrder} from './motor106.mjs';
-import {VERSION, INITIAL_BANK, D5_DYNAMIC, HOT, validArc, d5OffsetsForWheel, D5_SCALE, DEFAULT_THRESHOLD, validateThreshold, replayLab} from './lab.mjs?revision=serie-e-109-lab-d5-din-ab01';
+import {VERSION, INITIAL_BANK, D5_DYNAMIC, D5_MEMORY, D5_LONG_WINDOW, HOT, validArc, validMemory,
+  d5OffsetsForWheel, D5_SCALE, DEFAULT_THRESHOLD, validateThreshold, replayLab, collectMachineMemory, machineKey} from './lab.mjs?revision=serie-e-109-lab-d5-memoria01';
 import {observerBatches, restoreRotorRecords, describeRotor, timeBetweenEntries} from './rotor.mjs?revision=serie-e-109-lab-d5-rotor01';
 const cls = color;
 const $=id=>document.getElementById(id);
 const LEGACY_KEY='ruletero-e-v109-lab-session';
 const KEY='ruletero-e-v109-lab-d5-din-ab-session';
 const ARCHIVE_KEY=KEY+'-archive';
-const RULES=10905;
+const RULES=10906;
+const D5_METHODS=new Set(['rolling36','rolling72','machineMemory']);
 const PREF_KEY=KEY+'-threshold';
 let preference=DEFAULT_THRESHOLD;
 let session=null,result=null;
@@ -39,6 +41,10 @@ function savedHot(saved){
   const hot=saved.championSeed?.hot??{};
   return Object.fromEntries(HOT.windows.map(w=>[w,pockets(saved.mode).includes(hot[w])?hot[w]:null]));
 }
+function replayOptions(saved){
+  return {threshold:saved.threshold,neuralActive:saved.neuralActive,d5Offsets:savedD5Offsets(saved),
+    hotSeed:savedHot(saved),d5Selection:saved.d5Selection??'rolling36',d5Memory:saved.championSeed?.memory?.counts};
+}
 function newSeed(mode,machine,at){
   const candidates=BOOTSTRAP.filter(x=>x.mode===mode&&Date.parse(x.at)<Date.parse(at));
   for(const {session:old} of readArchives()){
@@ -47,32 +53,44 @@ function newSeed(mode,machine,at){
     if(!validStamp(ended)||Date.parse(ended)>=Date.parse(at))continue;
     candidates.push({mode,machine:old.machine,at:ended,id:old.id,old});
   }
-  const norm=x=>String(x).trim().toLowerCase();
-  candidates.sort((a,b)=>Number(norm(b.machine)===norm(machine))-Number(norm(a.machine)===norm(machine))||Date.parse(b.at)-Date.parse(a.at));
+  candidates.sort((a,b)=>Number(machineKey(b.machine)===machineKey(machine))-Number(machineKey(a.machine)===machineKey(machine))||Date.parse(b.at)-Date.parse(a.at));
   const best=candidates[0];
   if(!best)return {mode,machine:null,at:null,id:null,arc:[...d5OffsetsForWheel(mode)],hot:{100:null,200:null}};
   if(best.old){
     const old=best.old;
-    const last=replayLab(old.hist,old.mode,{threshold:old.threshold,neuralActive:old.neuralActive,d5Offsets:savedD5Offsets(old),hotSeed:savedHot(old)}).pending;
+    const last=replayLab(old.hist,old.mode,replayOptions(old)).pending;
     return {mode,machine:old.machine,at:best.at,id:old.id,arc:last.d5State.selection.offsets,
       hot:{100:last.hot[100].number,200:last.hot[200].number}};
   }
   return best;
 }
-function validate(raw,{restore=false}={}){
+function startSeed(mode,machine,at,selection){
+  const seed=newSeed(mode,machine,at);
+  const ownMachine=seed.machine&&machineKey(seed.machine)===machineKey(machine);
+  const arc=ownMachine?seed.arc:[...d5OffsetsForWheel(mode)];
+  if(selection!=='machineMemory')return {...seed,arc};
+  const memory=collectMachineMemory(readArchives().map(entry=>entry.session),mode,machine,at);
+  return {...seed,arc,memory};
+}
+function validate(raw){
   if(!raw||!Object.hasOwn(wheelOrder,raw.mode)||typeof raw.machine!=='string'||!raw.machine.trim()||
     !Array.isArray(raw.hist)||raw.hist.some(n=>!pockets(raw.mode).includes(n)))throw Error('Respaldo inválido');
   const own=raw.rules===RULES;
+  const previous=raw.rules===10905;
+  const d5Selection=raw.d5Selection??'rolling36';
+  if(!D5_METHODS.has(d5Selection))throw Error('Selector D5 incompatible.');
   if(raw.championSeed&&!validArc(raw.championSeed.arc,raw.mode))throw Error('Semilla de arco incompatible con la rueda');
+  if(raw.championSeed?.memory&&!validMemory(raw.championSeed.memory.counts,raw.mode))
+    throw Error('Memoria D5 incompatible con la rueda.');
   if(Array.isArray(raw.wheelOrder) && raw.wheelOrder.join(',')!==wheelOrder[raw.mode].join(','))
     throw Error('El orden de rueda del respaldo no corresponde a esta revisión');
-  const hasLabTimes=own||[10702,10801,10901,10902,10903,10904].includes(raw.rules);
+  const hasLabTimes=own||previous||[10702,10801,10901,10902,10903,10904].includes(raw.rules);
   const times=hasLabTimes&&Array.isArray(raw.spinTimes)?raw.spinTimes:[];
-  const threshold=validateThreshold((own||[10903,10904].includes(raw.rules))?raw.threshold:preference);
-  const rotorRecords=(own||[10903,10904].includes(raw.rules))?(raw.rotorMeasurements??raw.rows?.map(row=>row.rotor?.registro??null)):null;
+  const threshold=validateThreshold((own||previous||[10903,10904].includes(raw.rules))?raw.threshold:preference);
+  const rotorRecords=(own||previous||[10903,10904].includes(raw.rules))?(raw.rotorMeasurements??raw.rows?.map(row=>row.rotor?.registro??null)):null;
   return {
     mode:raw.mode,machine:raw.machine.trim(),hist:[...raw.hist],settings:limits,rules:RULES,version:VERSION,threshold,
-    d5Offsets:savedD5Offsets(raw),
+    d5Offsets:savedD5Offsets(raw),d5Selection,
     championSeed:raw.championSeed??{mode:raw.mode,machine:null,at:null,id:null,arc:savedD5Offsets(raw),hot:{100:null,200:null}},
     shadow:raw.shadow===true,neuralActive:raw.neuralActive===true,
     id:typeof raw.id==='string'?raw.id:(crypto.randomUUID?.() ?? String(Date.now())),
@@ -80,15 +98,13 @@ function validate(raw,{restore=false}={}){
     spinTimes:raw.hist.map((_,i)=>validStamp(times[i])?times[i]:null),
     rotorMeasurements:restoreRotorRecords(rotorRecords,raw.hist,raw.mode),
     corrections:hasLabTimes&&Array.isArray(raw.corrections)?raw.corrections:[],
-    source:own?raw.source??'captura_lab':(raw.version??'registro_importado'),
+    source:own||previous?raw.source??'captura_lab':(raw.version??'registro_importado'),
   };
 }
 function init(){
   $('setup').hidden=!!session;$('work').hidden=!session;
   $('d5Threshold').disabled=!!session;
   $('saveThreshold').disabled=!!session;
-  const europeanOffsets=session?.mode==='EU'?savedD5Offsets(session):d5OffsetsForWheel('EU');
-  text('europeanD5Arc','dinámico (semilla de la última sesión)');
   if(!session){
     $('neuralActive').checked=false;$('d5Threshold').value=String(preference);
     text('rotorCount','');return;
@@ -109,8 +125,7 @@ function init(){
   put('keys',keys);render();
 }
 function render(){
-  result=replayLab(session.hist,session.mode,{neuralActive:session.neuralActive,threshold:session.threshold,
-    d5Offsets:session.d5Offsets,hotSeed:savedHot(session)});
+  result=replayLab(session.hist,session.mode,replayOptions(session));
   const {base,summaries:s,rows,pending}=result;
   const {dozen,d5}=pending.proposals;
   const d=pending.d5State;
@@ -131,9 +146,12 @@ function render(){
     d5?'D5: paso '+d5.step+'/'+D5_SCALE.length+' · '+d5.exposure+' fichas':'D5: paso pendiente '+d.step+'/'+D5_SCALE.length
   ].join('  |  '));
   const state=!d.candidate?'observando · espera el primer resultado':d.status;
+  const selector=session.d5Selection==='machineMemory'?'Memoria de máquina (+'+
+    d.selection.historicalObservations+' desplazamientos previos)':session.d5Selection==='rolling72'?'Ventana 72':'Ventana 36';
   text('d5State','D5 '+state+' · Umbral '+d.threshold+' · Ausencia '+d.streak+
     (d.inSeries?' · Pérdidas de la serie '+d.losses:'')+
-    (' · Arco D'+d.selection.offsets[0]+'–D'+d.selection.offsets.at(-1)+' · '+d.selection.hits+'/'+d.selection.observations+(d.selection.warming?' (aprendizaje)':'')));
+    (' · Arco D'+d.selection.offsets[0]+'–D'+d.selection.offsets.at(-1)+' · '+d.selection.hits+'/'+d.selection.observations+
+     (d.selection.warming?' (aprendizaje)':'')+' · '+selector));
   text('hotState','Plenos en sombra · '+HOT.windows.map(w=>{
     const h=pending.hot[w],l=s.hot[w];return 'W'+w+': '+(h.number??'—')+' ('+(h.count??0)+'/'+h.observations+') · prospectivo '+l.hits+'/'+l.predictions+(h.inD5?' · coincide D5':'');
   }).join(' | ')+(session.championSeed?.machine?' · Semilla: '+session.championSeed.machine:''));
@@ -189,8 +207,9 @@ if(typeof ResizeObserver!=='undefined')new ResizeObserver(renderChips).observe($
 $('shadowMode').onchange=()=>{session.shadow=$('shadowMode').checked;render();};
 $('start').onclick=()=>{
   try{
-    session=validate({mode:$('mode').value,machine:$('machine').value,hist:[],rules:RULES,
-      startedAt:stamp(),championSeed:newSeed($('mode').value,$('machine').value,stamp()),threshold:preference,neuralActive:$('neuralActive').checked});
+    const mode=$('mode').value,machine=$('machine').value,startedAt=stamp(),d5Selection=$('d5Selector').value;
+    session=validate({mode,machine,hist:[],rules:RULES,startedAt,d5Selection,
+      championSeed:startSeed(mode,machine,startedAt,d5Selection),threshold:preference,neuralActive:$('neuralActive').checked});
     init();
   }catch(error){alert(error.message);}
 };
@@ -212,11 +231,14 @@ function download(name,data,mime){
 }
 function exportSession(saved){
   const d5Offsets=savedD5Offsets(saved);
-  const computed=replayLab(saved.hist,saved.mode,{neuralActive:saved.neuralActive,threshold:saved.threshold,d5Offsets,hotSeed:savedHot(saved)});
+  const options=replayOptions(saved);
+  const computed=replayLab(saved.hist,saved.mode,options);
   const {rotorMeasurements,d5Offsets:storedOffsets,...header}=saved;
-  return {...header,exportedAt:stamp(),wheelOrder:[...wheelOrder[saved.mode]],
+  return {...header,d5Selection:options.d5Selection,exportedAt:stamp(),wheelOrder:[...wheelOrder[saved.mode]],
     parameters:{threshold:11,d5Threshold:saved.threshold,d5Offsets,d5Scale:D5_SCALE,
-      d5Selection:'campeon_prospectivo',d5CurrentOffsets:computed.pending.d5State.selection.offsets,d5Dynamic:D5_DYNAMIC,hotControl:HOT,mode:'sin_limite',displayBank:INITIAL_BANK},
+      d5Selection:options.d5Selection,d5CurrentOffsets:computed.pending.d5State.selection.offsets,
+      d5Dynamic:options.d5Selection==='machineMemory'?D5_MEMORY:options.d5Selection==='rolling72'?{...D5_DYNAMIC,window:D5_LONG_WINDOW}:D5_DYNAMIC,
+      hotControl:HOT,mode:'sin_limite',displayBank:INITIAL_BANK},
     rows:computed.rows.map(row=>({...row,recordedAt:saved.spinTimes[row.spin-1]??null,
       intervaloRegistroMs:timeBetweenEntries(saved.spinTimes,row.spin-1),rotor:describeRotor(rotorMeasurements[row.spin-1])})),
     summaries:computed.summaries,pending:computed.pending};
@@ -251,9 +273,10 @@ $('file').onchange=async()=>{
         if(Number(spin)!==i+1)throw Error('Cronología inválida');
         return number;
       });
-      next=validate({mode:session.mode,machine:session.machine,hist,rules:RULES,source:'CSV importado',neuralActive:session.neuralActive,threshold:session.threshold});
+      next=validate({mode:session.mode,machine:session.machine,hist,rules:RULES,source:'CSV importado',
+        d5Selection:session.d5Selection,neuralActive:session.neuralActive,threshold:session.threshold});
     }
-    if(confirm('¿Recalcular este historial en V1.0.9 LAB D5 DIN AB? La sesión actual quedará archivada.')){
+    if(confirm('¿Recalcular este historial con su selector D5 guardado? La sesión actual quedará archivada.')){
       archive(session);session=next;init();
     }
   }catch(error){alert(error.message);}
@@ -281,7 +304,9 @@ $('loadRotor').onclick=()=>{
   try{
     const batch=observerChoices[Number($('rotorBatch').value)];
     if(!batch)return;
-    const next=validate({...batch,rules:RULES,threshold:session?.threshold??preference,
+    const d5Selection=session?.d5Selection??$('d5Selector').value;
+    const next=validate({...batch,rules:RULES,d5Selection,
+      championSeed:startSeed(batch.mode,batch.machine,batch.startedAt,d5Selection),threshold:session?.threshold??preference,
       neuralActive:session?.neuralActive??$('neuralActive').checked});
     if(session?.hist.length&&!confirm('¿Cargar esta tanda como sesión nueva? La sesión actual quedará archivada.'))return;
     archive(session);session=next;init();
@@ -341,7 +366,7 @@ try{
 }catch{preference=DEFAULT_THRESHOLD;}
 try{
   const saved=JSON.parse(localStorage.getItem(KEY)??'null');
-  if(saved)session=validate(saved,{restore:true});
+  if(saved)session=validate(saved);
 }catch(error){
   text('settingsStatus','Error al recuperar: '+error.message);
   $('start').disabled=true;

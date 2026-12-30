@@ -1,9 +1,11 @@
 import {limits, replayDozens, shadowDecision, wheelOrder} from './motor106.mjs';
 
-export const VERSION = 'E V1.0.9 LAB D5 DIN AB';
+export const VERSION = 'E V1.0.9 LAB D5 MEMORIA';
 export const DEFAULT_THRESHOLD = 7;
 // The ranking is causal: only completed displacements, not the predicted result.
 export const D5_DYNAMIC = Object.freeze({window:36,warmup:24});
+export const D5_MEMORY = Object.freeze({warmup:24, minimumLead:2});
+export const D5_LONG_WINDOW = 72;
 export function displacement(previous, actual, mode) {
   const w=wheelOrder[mode];
   return (w.indexOf(actual)-w.indexOf(previous)+w.length)%w.length;
@@ -11,11 +13,10 @@ export function displacement(previous, actual, mode) {
 function arc(start,size) {
   return Array.from({length:5},(_,i)=>(start+i)%size);
 }
-export function champion(recent,current,mode='EU') {
-  const size=wheelOrder[mode].length;
-  const observed=recent.slice(-D5_DYNAMIC.window);
-  const freq=Array(size).fill(0);
-  for(const d of observed)freq[d]++;
+function rankArcs(freq,current,warmup,minimumLead) {
+  const size=freq.length;
+  const observations=freq.reduce((sum,n)=>sum+n,0);
+  const warming=observations<warmup;
   const score=a=>a.reduce((sum,i)=>sum+freq[i],0);
   const previousHits=score(current);
   let best=[...current],bestHits=previousHits;
@@ -23,14 +24,53 @@ export function champion(recent,current,mode='EU') {
     const a=arc(start,size),h=score(a);
     if(h>bestHits){best=a;bestHits=h;}
   }
-  const warming=observed.length<D5_DYNAMIC.warmup;
-  const changed=!warming&&bestHits>previousHits;
+  const changed=!warming&&bestHits-previousHits>=minimumLead;
   return {offsets:changed?best:[...current],previousOffsets:[...current],
     hits:changed?bestHits:previousHits,previousHits,bestOffsets:best,bestHits,
-    observations:observed.length,warming,changed,
+    observations,warming,changed,
     reason:warming?'calentamiento':changed?'nuevo_campeon':'mantiene'};
 }
 
+export function champion(recent,current,mode='EU',window=D5_DYNAMIC.window) {
+  const observed=recent.slice(-window);
+  const freq=Array(wheelOrder[mode].length).fill(0);
+  for(const offset of observed)freq[offset]++;
+  return rankArcs(freq,current,D5_DYNAMIC.warmup,1);
+}
+
+export function countDisplacements(hist,mode) {
+  const freq=Array(wheelOrder[mode].length).fill(0);
+  for(let i=1;i<hist.length;i++)freq[displacement(hist[i-1],hist[i],mode)]++;
+  return freq;
+}
+
+export function validMemory(counts,mode){
+  return Array.isArray(counts)&&counts.length===wheelOrder[mode].length&&
+    counts.every(n=>Number.isSafeInteger(n)&&n>=0)&&Number.isSafeInteger(counts.reduce((sum,n)=>sum+n,0));
+}
+
+export const machineKey = name => String(name).trim().normalize('NFC').toLowerCase();
+
+export function collectMachineMemory(sessions,mode,machine,startedAt) {
+  const before=Date.parse(startedAt);
+  const key=machineKey(machine);
+  const byLength=sessions.filter(session=>session.mode===mode&&machineKey(session.machine)===key&&
+    Array.isArray(session.hist)&&session.hist.length>1&&session.hist.every(n=>wheelOrder[mode].includes(n))&&
+    Date.parse(session.spinTimes?.at(-1))<before)
+    .sort((a,b)=>b.hist.length-a.hist.length);
+  const unique=[];
+  for(const item of byLength){
+    const duplicate=unique.some(other=>{
+      if(item.id&&item.id===other.id)return true;
+      const sameStart=item.spinTimes[0]&&item.spinTimes[0]===other.spinTimes[0];
+      return (sameStart||item.hist.length>D5_MEMORY.warmup)&&item.hist.every((n,i)=>n===other.hist[i]);
+    });
+    if(!duplicate)unique.push(item);
+  }
+  const counts=Array(wheelOrder[mode].length).fill(0);
+  for(const item of unique)countDisplacements(item.hist,mode).forEach((n,i)=>{counts[i]+=n;});
+  return {counts, sessionIds:unique.map(item=>item.id??null)};
+}
 
 // Absolute pocket ranking, separate from relative displacement. Shadow only.
 export const HOT = Object.freeze({windows:[100,200],warmup:24});
@@ -116,7 +156,8 @@ export function prepareLab(hist, mode, neuralActive=false, offsets=d5OffsetsForW
   return {hist,base,neighbors,mode,offsets:[...offsets]};
 }
 
-export function settleLab({hist,base,neighbors,mode,offsets}, {threshold=DEFAULT_THRESHOLD,capital=null,audit=true,d5Dynamic=true,hotSeed={}}={}) {
+export function settleLab({hist,base,neighbors,mode,offsets}, {threshold=DEFAULT_THRESHOLD,capital=null,audit=true,d5Dynamic=true,hotSeed={},
+  d5Selection='rolling36', d5Memory}={}) {
   validateThreshold(threshold);
   if(capital!==null&&(!Number.isSafeInteger(capital)||capital<0))throw new Error('Caja inválida');
   const summaries = {dozen:ledger(),d5:ledger(),combined:ledger(),simultaneous:0,
@@ -125,6 +166,11 @@ export function settleLab({hist,base,neighbors,mode,offsets}, {threshold=DEFAULT
   let step=1, streak=0, losses=0, inSeries=false;
   let stoppedAt=null, lastDozenUnfinished=false;
   const dynamic=d5Dynamic;
+  const useMemory=dynamic&&d5Selection==='machineMemory';
+  const window=d5Selection==='rolling72'?D5_LONG_WINDOW:D5_DYNAMIC.window;
+  if(useMemory&&d5Memory!==undefined&&!validMemory(d5Memory,mode))throw new Error('Memoria incompatible con la rueda.');
+  const memory=useMemory?(d5Memory?.slice()??Array(wheelOrder[mode].length).fill(0)):null;
+  const historicalObservations=memory?.reduce((sum,n)=>sum+n,0)??0;
   const past=[];
   const hotActive={100:hotSeed?.[100]??null,200:hotSeed?.[200]??null};
   summaries.hot={100:hotLedger(),200:hotLedger()};
@@ -140,7 +186,10 @@ export function settleLab({hist,base,neighbors,mode,offsets}, {threshold=DEFAULT
   // Count genuine recent absence of a replacement arc, not that of its predecessor.
   let idleTransitions=[];
   function project(dozen,reference) {
-    const selection=dynamic?champion(recent,activeOffsets,mode):
+    const selection=useMemory?{
+      ...rankArcs(memory,activeOffsets,D5_MEMORY.warmup,D5_MEMORY.minimumLead),
+      historicalObservations, method:d5Selection,
+    }:dynamic?champion(recent,activeOffsets,mode,window):
       {offsets:[...activeOffsets],changed:false,warming:false,reason:'fijo'};
     if(selection.changed){
       activeOffsets=[...selection.offsets];
@@ -206,8 +255,11 @@ export function settleLab({hist,base,neighbors,mode,offsets}, {threshold=DEFAULT
     }
     if(dynamic&&row.spin>1){
       const offset=displacement(hist[row.spin-2],row.actual,mode);
-      recent.push(offset);
-      if(recent.length>D5_DYNAMIC.window)recent.shift();
+      if(useMemory)memory[offset]++;
+      else{
+        recent.push(offset);
+        if(recent.length>window)recent.shift();
+      }
       if(executed&&!d5&&!inSeries)idleTransitions.push(offset);
     }
     if(audit)rows.push({spin:row.spin,actual:row.actual,proposals:{dozen,d5},stakes:stakesFor(dozen,d5),
